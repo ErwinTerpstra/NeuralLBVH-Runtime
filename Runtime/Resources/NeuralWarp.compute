@@ -1,0 +1,220 @@
+#pragma kernel CalculateNormalizationParams
+#pragma kernel NormalizeCentroids
+#pragma kernel WarpCentroids
+
+#define GROUP_SIZE 64
+#define NORMALIZATION_GROUP_SIZE 256
+
+#define FLT_MAX 1e32
+#define FLT3_MAX (float3(FLT_MAX, FLT_MAX, FLT_MAX))
+
+struct AABB
+{
+	float3 center;
+	float3 extents;
+};
+
+struct NormalizationParams
+{
+	int3 axisOrder;
+
+	AABB bounds;
+};
+
+RWStructuredBuffer<float3> _Centroids;
+RWStructuredBuffer<NormalizationParams> _NormalizationParams;
+
+StructuredBuffer<float3> _WarpKnots;
+
+int _PrimCount;
+
+// Helper functions
+float3 Normalize(float3 x)
+{
+	AABB bounds = _NormalizationParams[0].bounds;
+	x = (x - bounds.center) / bounds.extents + 0.5;
+
+	// Clamp after normalization. This shouldn't be needed, but float inaccuracies
+	// could have these end up slightly out of range, which would mess up later logic
+	x = min(max(x, 0.0), 1.0);
+
+	return x;
+}
+
+float3 Permute(float3 x)
+{
+	int3 order = _NormalizationParams[0].axisOrder;
+	return float3(x[order.x], x[order.y], x[order.z]);
+}
+
+void Swap(inout float a, inout float b)
+{
+    float temp = a;
+    a = b;
+    b = temp;
+}
+
+// Hacky method to store floats as uints but still have them sort correctly using min()/max()
+// IEEE float sets sign bit (bit 31) to 0 for positive numbers. When converting to uint this:
+// - Positive numbers: set sign bit to flag a positive number for the decoder
+// - Negative numbers: take complement so that min/max retain the correct order
+// Probably doesn't work correctly with subnormals or NaN
+// More info: https://www.jeremyong.com/graphics/2023/09/05/f32-interlocked-min-max-hlsl/
+
+uint FloatToUInt(float f)
+{
+    // For negative values, the mask becomes 0xffffffff.
+    // For positive values, the mask becomes 0x80000000.
+	uint u = asuint(f);
+    uint mask = -int(u >> 31) | 0x80000000;
+    return u ^ mask;
+}
+
+float UIntToFloat(uint u)
+{
+    // If the msb is set, the mask becomes 0x80000000.
+    // If the msb is unset, the mask becomes 0xffffffff.
+    uint mask = ((u >> 31) - 1) | 0x80000000;
+    return asfloat(u ^ mask);
+}
+
+uint3 Float3ToUInt3(float3 f)
+{
+	return uint3(
+		FloatToUInt(f.x),
+		FloatToUInt(f.y),
+		FloatToUInt(f.z)
+	);
+}
+
+float3 UInt3ToFloat3(uint3 u)
+{
+	return float3(
+		UIntToFloat(u.x),
+		UIntToFloat(u.y),
+		UIntToFloat(u.z)
+	);
+}
+
+// Kernels
+
+// HACK: There's no max/min atomics for floats, so we store them as uints
+groupshared uint3 groupMin;
+groupshared uint3 groupMax;
+
+[numthreads(NORMALIZATION_GROUP_SIZE, 1, 1)]
+void CalculateNormalizationParams(uint3 groupThreadID : SV_GroupThreadID)
+{
+	uint tid = groupThreadID.x;
+
+	// Reset group local counters
+	if (tid.x == 0)
+	{
+		groupMin = Float3ToUInt3(FLT3_MAX);
+		groupMax = Float3ToUInt3(-FLT3_MAX);
+	}
+
+	float3 threadMin = FLT3_MAX;
+	float3 threadMax = -FLT3_MAX;
+
+	// Thread-strided loop assuming a single workgroup for now
+	for (int i = tid; i < _PrimCount; i += NORMALIZATION_GROUP_SIZE)
+	{
+		// NOTE: We are basing the root bounds on the union of the centroids
+		// not the union of primitives bounds. As we create Morton codes for centroids
+		// anyway this gives us a tiny bit of extra ranges in Morton codes.
+		threadMin = min(threadMin, _Centroids[i]);
+		threadMax = max(threadMax, _Centroids[i]);
+	}
+
+	// TODO: Use warp reduce when it is supported
+
+	// Write out per-thread values to shared memory
+	#pragma unroll
+	for (int d = 0; d < 3; ++d)
+	{
+		InterlockedMin(groupMin[d], FloatToUInt(threadMin[d]));
+		InterlockedMax(groupMax[d], FloatToUInt(threadMax[d]));
+	}
+
+	GroupMemoryBarrierWithGroupSync();
+
+	// Thread 0 writes the result to global memory
+	if (tid.x == 0)
+	{
+		threadMin = UInt3ToFloat3(groupMin);
+		threadMax = UInt3ToFloat3(groupMax);
+
+		// Sort axis order: longest axis last
+		// (Current implementations put the Z dimension highest in the Morton codes)
+		int3 o = int3(0, 1, 2);		
+		float3 e = threadMax - threadMin;
+
+		if (e[o.x] > e[o.y])
+			Swap(o.x, o.y);
+
+		if (e[o.y] > e[o.z])
+			Swap(o.y, o.z);
+
+		if (e[o.x] > e[o.y])
+			Swap(o.x, o.y);
+
+		NormalizationParams params;
+		params.axisOrder = o;
+		params.bounds.center = (threadMin + threadMax) * 0.5f;
+		params.bounds.extents = e;
+
+		_NormalizationParams[0] = params;
+	}
+}
+
+[numthreads(GROUP_SIZE, 1, 1)]
+void NormalizeCentroids(uint3 id : SV_DispatchThreadID)
+{
+	int index = id.x;
+	
+	if (index >= _PrimCount)
+		return;
+
+	float3 p = Normalize(_Centroids[index]);
+	_Centroids[index] = Permute(p);
+}
+
+void Warp(inout float p, float3 k)
+{
+	// TODO: As we use dynamic indices, this array might be spilled to scratch memory
+	// Check assembly
+	float thresholds[5];
+	thresholds[0] = 0.0f;
+	thresholds[1] = k.x;
+	thresholds[2] = k.y;
+	thresholds[3] = k.z;
+	thresholds[4] = 1.0f;
+
+	// Determine in which segment idx this point falls
+	int3 i3 = int3(p >= k);
+	int i = i3.x + i3.y + i3.z;
+
+	// Warp the position
+	float lo = thresholds[i];
+	float hi = thresholds[i + 1];
+	float f = (p - lo) / (hi - lo);
+	p = (i + f) * 0.25;
+}
+
+[numthreads(GROUP_SIZE, 1, 1)]
+void WarpCentroids(uint3 id : SV_DispatchThreadID)
+{
+	int index = id.x;
+
+	if (index >= _PrimCount)
+		return;
+
+	float3 position = _Centroids[index];
+	
+	Warp(position.x, _WarpKnots[0]);
+	Warp(position.y, _WarpKnots[1]);
+	Warp(position.z, _WarpKnots[2]);
+
+	_Centroids[index] = position;
+}

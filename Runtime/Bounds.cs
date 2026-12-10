@@ -1,0 +1,30 @@
+
+using Unity.Mathematics;
+
+namespace NLBVH
+{
+
+	public readonly struct Bounds
+	{
+		public readonly float3 min, max;
+
+		private readonly float3 normalizationScale;
+
+		public float3 Center => min + (max - min) * 0.5f;
+
+		public float3 Extents => max - min;
+
+		public Bounds(float3 min, float3 max)
+		{
+			this.min = min;
+			this.max = max;
+
+			normalizationScale = 1.0f / (max - min + 1e-8f);
+		}
+
+		public float3 Normalize(float3 point)
+		{
+			return (point - min) * normalizationScale;
+		}
+	}
+}
