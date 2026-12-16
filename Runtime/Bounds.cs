@@ -3,9 +3,13 @@ using Unity.Mathematics;
 
 namespace NLBVH
 {
-
+	/// <summary>
+	/// AABB represented by min/max corners
+	/// </summary>
 	public readonly struct Bounds
 	{
+		public static readonly Bounds Empty = new Bounds(float.MaxValue, float.MinValue);
+
 		public readonly float3 min, max;
 
 		private readonly float3 normalizationScale;

@@ -35,13 +35,11 @@ namespace NLBVH
 			var modelAsset = Resources.Load<ModelAsset>(modelFile);
 			var model = ModelLoader.Load(modelAsset);
 
+			// Create a functional graph around the model to allow the optimizer to run with a fixed batch dimension
 			graph = new FunctionalGraph();
 
-			var inputCentroids = graph.AddInput<float>(new DynamicTensorShape(-1, 3), name: "centroids");
+			var inputCentroids = graph.AddInput<float>(new DynamicTensorShape(1, -1, 3), name: "centroids");
 			var inputSampleSize = graph.AddInput<int>(TensorShape.Ones(1), name: "sample_size");
-
-			// Unsqueeze to (1, N, D)
-			inputCentroids = inputCentroids.Unsqueeze(0);
 
 			// Run model forward
 			var modelOutputs = Functional.Forward(model, inputCentroids, inputSampleSize);
@@ -50,7 +48,27 @@ namespace NLBVH
 			var outputKnots = modelOutputs[0].Squeeze();
 			graph.AddOutput(outputKnots, name: "warp_knots");
 
-			worker = new Worker(graph.Compile(), backendType);
+			// Compile the model
+			var compiledModel = graph.Compile();
+
+			if (backendType == BackendType.CPU)
+			{
+				// HACK: By default Sentis re-uses tensors between layers, but that causes dependencies on 
+				// layers that could otherwise run in parallel. We fix this by marking every tensor as a model
+				// output. This increases memory usage for a single run, but the network is small enough that this
+				// isn't really a big deal.
+				foreach (var layer in compiledModel.layers)
+				{
+					foreach (var index in layer.outputs)
+					{
+						if (index != -1)
+							compiledModel.AddOutput($"ForceKeep#{index}", index);
+					}
+				}
+			}
+
+
+			worker = new Worker(compiledModel, backendType);
 
 			// Set sample size
 			sampleSizeTensor = new Tensor<int>(TensorShape.Ones(1), new int[] { sampleCount });
@@ -67,12 +85,12 @@ namespace NLBVH
 		protected void Allocate(int elementCount)
 		{
 			// Create the input tensor
-			if (centroidsTensor == null || centroidsTensor.shape[0] != elementCount)
+			if (centroidsTensor == null || centroidsTensor.shape[1] != elementCount)
 			{
 				if (centroidsTensor != null)
 					centroidsTensor.Dispose();
 
-				centroidsTensor = new Tensor<float>(new TensorShape(elementCount, 3));
+				centroidsTensor = new Tensor<float>(new TensorShape(1, elementCount, 3));
 				worker.SetInput("centroids", centroidsTensor);
 			}
 
@@ -145,69 +163,14 @@ namespace NLBVH
 			Debug.Log(message);
 		}
 
-		public struct AxisOrder
-		{
-			public static readonly AxisOrder DEFAULT = new()
-			{
-				a0 = 0,
-				a1 = 1,
-				a2 = 2
-			};
-
-			public int a0, a1, a2;
-
-			public int this[int i]
-			{
-				get
-				{
-					switch (i)
-					{
-						case 0: return a0;
-						case 1: return a1;
-						case 2: return a2;
-						default:
-							return -1;
-					}
-				}
-				set
-				{
-					switch (i)
-					{
-						case 0: a0 = value; break;
-						case 1: a1 = value; break;
-						case 2: a2 = value; break;
-					}
-				}
-			}
-
-			public float3 Permute(float3 p)
-			{
-				return new float3(
-					p[a0],
-					p[a1],
-					p[a2]
-				);
-			}
-
-			public int Rank(int axis)
-			{
-				if (axis == a0)
-					return 0;
-
-				if (axis == a1)
-					return 1;
-
-				return 2;
-			}
-		}
 
 		public readonly struct NormalizationParams
 		{
-			public readonly AxisOrder axisOrder;
+			public readonly int3 axisOrder;
 
 			public readonly Bounds bounds;
 
-			public NormalizationParams(AxisOrder axisOrder, Bounds bounds)
+			public NormalizationParams(int3 axisOrder, Bounds bounds)
 			{
 				this.axisOrder = axisOrder;
 				this.bounds = bounds;
