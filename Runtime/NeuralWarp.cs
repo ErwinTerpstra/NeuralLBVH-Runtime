@@ -109,7 +109,9 @@ namespace NLBVH
 			T* dataPointer = &value;
 
 			NativeArray<T> array = NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<T>(dataPointer, 1, Allocator.None);
+#if ENABLE_UNITY_COLLECTIONS_CHECKS
 			NativeArrayUnsafeUtility.SetAtomicSafetyHandle(ref array, AtomicSafetyHandle.Create());
+#endif
 			data.Upload(array, array.Length);
 		}
 

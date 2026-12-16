@@ -107,7 +107,7 @@ namespace NLBVH
 
 		public Output WarpCentroids(CommandBuffer cmd)
 		{
-			int groupCount = (centroidsTensor.shape[0] + GROUP_SIZE - 1) / GROUP_SIZE;
+			int groupCount = (centroidsTensor.shape[1] + GROUP_SIZE - 1) / GROUP_SIZE;
 
 			// Calculate bounds
 			cmd.DispatchCompute(computeShader, calculateNormalizationKernel, 1, 1, 1);
