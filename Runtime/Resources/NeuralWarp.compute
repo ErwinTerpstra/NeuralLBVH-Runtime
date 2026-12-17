@@ -8,17 +8,17 @@
 #define FLT_MAX 1e32
 #define FLT3_MAX (float3(FLT_MAX, FLT_MAX, FLT_MAX))
 
-struct AABB
+struct Bounds
 {
-	float3 center;
-	float3 extents;
+	float3 min;
+	float3 max;
 };
 
 struct NormalizationParams
 {
 	int3 axisOrder;
 
-	AABB bounds;
+	Bounds bounds;
 };
 
 RWStructuredBuffer<float3> _Centroids;
@@ -31,8 +31,8 @@ int _PrimCount;
 // Helper functions
 float3 Normalize(float3 x)
 {
-	AABB bounds = _NormalizationParams[0].bounds;
-	x = (x - bounds.center) / bounds.extents + 0.5;
+	Bounds bounds = _NormalizationParams[0].bounds;
+	x = (x - bounds.min) / max(bounds.max - bounds.min, 1e-8);
 
 	// Clamp after normalization. This shouldn't be needed, but float inaccuracies
 	// could have these end up slightly out of range, which would mess up later logic
@@ -114,6 +114,8 @@ void CalculateNormalizationParams(uint3 groupThreadID : SV_GroupThreadID)
 		groupMax = Float3ToUInt3(-FLT3_MAX);
 	}
 
+	GroupMemoryBarrierWithGroupSync();
+
 	float3 threadMin = FLT3_MAX;
 	float3 threadMax = -FLT3_MAX;
 
@@ -161,8 +163,8 @@ void CalculateNormalizationParams(uint3 groupThreadID : SV_GroupThreadID)
 
 		NormalizationParams params;
 		params.axisOrder = o;
-		params.bounds.center = (threadMin + threadMax) * 0.5f;
-		params.bounds.extents = e;
+		params.bounds.min = threadMin;
+		params.bounds.max = threadMax;
 
 		_NormalizationParams[0] = params;
 	}

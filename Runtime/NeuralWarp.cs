@@ -121,7 +121,7 @@ namespace NLBVH
 			var cpuTensor = centroidsTensor.ReadbackAndClone();
 
 			const int limit = 100;
-			for (int i = 0; i < Math.Min(centroidsTensor.shape[0], limit); ++i)
+			for (int i = 0; i < Math.Min(centroidsTensor.shape[1], limit); ++i)
 			{
 				float x = cpuTensor[i, 0];
 				float y = cpuTensor[i, 1];
@@ -144,6 +144,8 @@ namespace NLBVH
 				}
 			}
 
+			cpuTensor.Dispose();
+
 			Debug.Log(message);
 		}
 
@@ -161,6 +163,8 @@ namespace NLBVH
 
 				message += $"#{a}: {t0:n10}; {t1:n10}; {t2:n10}\n";
 			}
+
+			cpuTensor.Dispose();
 
 			Debug.Log(message);
 		}

@@ -23,12 +23,12 @@ namespace NLBVH
 			this.min = min;
 			this.max = max;
 
-			normalizationScale = 1.0f / (max - min + 1e-8f);
+			normalizationScale = 1.0f / math.max(max - min, 1e-8f);
 		}
 
 		public float3 Normalize(float3 point)
 		{
-			return (point - min) * normalizationScale;
+			return math.min(math.max((point - min) * normalizationScale, 0.0f), 1.0f);
 		}
 	}
 }
