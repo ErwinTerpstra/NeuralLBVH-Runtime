@@ -96,8 +96,9 @@ namespace NLBVH
 
 			// Sentis doesn't allocate their compute buffers with the subupdated flag, 
 			// so we can't use BeginWrite(), and need to copy the slice to another NativeArray first
-			centroids.CopyTo(centroidsHost);
-			centroidsBuffer.SetData(centroidsHost);
+			var centroidsData = centroidsHost.GetSubArray(0, centroids.Length);
+			centroids.CopyTo(centroidsData);
+			centroidsBuffer.SetData(centroidsData);
 
 			return new Input()
 			{
